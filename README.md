@@ -23,7 +23,7 @@ An open-source AIOps pipeline addresses these challenges by pairing **standardiz
 
 ## Reference Architecture
 
-The reference architecture follows a four-stage **Telemetry-to-Action** pipeline built around open standards and explicit safety controls:
+The reference architecture follows a four-stage **Telemetry-to-Action** pipeline built around open standards and explicit safety controls. For a full component walkthrough and governance boundaries, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ```text
 +-----------------------------------------------------------------------+
