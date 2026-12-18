@@ -5,17 +5,26 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   simulate:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Run simulation model
         run: python sim/run_simulation.py
+
+      - name: Upload simulation summary CSV
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulation-results
+          path: results/simulation_summary.csv
