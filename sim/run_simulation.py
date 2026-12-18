@@ -4,21 +4,61 @@ import os
 import random
 
 
-def generate_traffic_curve(minutes: int = 120, seed: int = 42):
-    """Generate 120 minutes of synthetic request rates (req/sec) with a filing spike."""
+SCENARIOS = [
+    {
+        "name": "10x_spike_latency_memory",
+        "multiplier": 10.0,
+        "fault_type": "latency_memory",
+        "fault_start": 55,
+        "fault_end": 67,
+    },
+    {
+        "name": "20x_spike_latency_memory",
+        "multiplier": 20.0,
+        "fault_type": "latency_memory",
+        "fault_start": 55,
+        "fault_end": 67,
+    },
+    {
+        "name": "10x_spike_db_pool_exhaustion",
+        "multiplier": 10.0,
+        "fault_type": "db_pool_exhaustion",
+        "fault_start": 58,
+        "fault_end": 74,
+    },
+    {
+        "name": "20x_spike_db_pool_exhaustion",
+        "multiplier": 20.0,
+        "fault_type": "db_pool_exhaustion",
+        "fault_start": 58,
+        "fault_end": 74,
+    },
+]
+
+
+def generate_traffic_curve(
+    minutes: int = 120,
+    multiplier: float = 15.0,
+    fault_start: int = 55,
+    fault_end: int = 67,
+    seed: int = 42,
+):
+    """Generate synthetic request rates (req/sec) with a configurable deadline surge."""
     rng = random.Random(seed)
     series = []
+    base_rps = 120.0
+    # Peak spike sits at (multiplier - 1) * base_rps above baseline so total reaches ~multiplier * base
+    spike_amplitude = base_rps * max(1.0, multiplier - 1.0)
+
     for t in range(minutes):
-        baseline = 120.0 + 10.0 * math.sin(2 * math.pi * t / 60.0)
-        # Sharp deadline surge between minute 45 and minute 85 (up to ~15x baseline)
+        baseline = base_rps + 10.0 * math.sin(2 * math.pi * t / 60.0)
         if 45 <= t <= 85:
             ramp = math.sin(math.pi * (t - 45) / 40.0)
-            spike = 1650.0 * (ramp ** 0.75)
+            spike = spike_amplitude * (ramp ** 0.75)
         else:
             spike = 0.0
 
-        # Inject a fault window from minute 55 to minute 67 (DB pool / latency stress)
-        fault_active = 55 <= t <= 67
+        fault_active = fault_start <= t <= fault_end
         noise = rng.gauss(0.0, 25.0)
         rps = max(50.0, baseline + spike + noise)
         series.append({
@@ -29,7 +69,7 @@ def generate_traffic_curve(minutes: int = 120, seed: int = 42):
     return series
 
 
-def run_comparison(series):
+def run_comparison(series, fault_type: str):
     """Compare Static Threshold Monitoring vs. Correlated AIOps + Governed Scaling."""
     static_raw_alerts = 0
     static_mttr_mins = []
@@ -41,35 +81,42 @@ def run_comparison(series):
     aiops_overprovision_units = 0.0
     in_fault_burst = False
 
+    # DB connection pool exhaustion causes steeper cascading noise and slower static recovery
+    if fault_type == "db_pool_exhaustion":
+        static_fault_alerts = 8
+        static_mttr_value = 14.0
+        aiops_mttr_value = 4.1
+        static_floor_capacity = 18.0
+    else:
+        static_fault_alerts = 5
+        static_mttr_value = 9.5
+        aiops_mttr_value = 3.2
+        static_floor_capacity = 14.0
+
     for row in series:
         rps = row["rps"]
         fault = row["fault_active"]
 
-        # Capacity units needed for current load (1 unit ~ 100 rps)
         needed_capacity = rps / 100.0
 
-        # Static baseline: conservative fixed buffer + high alert noise during spikes
-        static_capacity = max(14.0, needed_capacity * 1.35)
+        static_capacity = max(static_floor_capacity, needed_capacity * 1.35)
         static_overprovision_units += max(0.0, static_capacity - needed_capacity)
 
-        # AIOps model: demand-aware scaling + deduplicated incident grouping
         aiops_capacity = max(2.0, needed_capacity * 1.12)
         aiops_overprovision_units += max(0.0, aiops_capacity - needed_capacity)
 
         if rps > 900 or fault:
-            # Static triggers separate alerts per tier/metric every minute
-            tier_noise = 5 if fault else 2
+            tier_noise = static_fault_alerts if fault else 2
             static_raw_alerts += tier_noise
             if fault:
-                static_mttr_mins.append(9.5)
+                static_mttr_mins.append(static_mttr_value)
 
-            # AIOps suppresses redundant storm alerts and groups into 1 incident
             aiops_raw_alerts += 1
             if not in_fault_burst:
                 aiops_correlated_incidents += 1
                 in_fault_burst = True
             if fault:
-                aiops_mttr_mins.append(3.2)
+                aiops_mttr_mins.append(aiops_mttr_value)
         else:
             in_fault_burst = False
 
@@ -94,19 +141,39 @@ def run_comparison(series):
 
 def main():
     os.makedirs("results", exist_ok=True)
-    series = generate_traffic_curve()
-    summary = run_comparison(series)
+    rows = []
+
+    for idx, sc in enumerate(SCENARIOS):
+        series = generate_traffic_curve(
+            multiplier=sc["multiplier"],
+            fault_start=sc["fault_start"],
+            fault_end=sc["fault_end"],
+            seed=42 + idx,
+        )
+        metrics = run_comparison(series, sc["fault_type"])
+        record = {
+            "scenario": sc["name"],
+            "multiplier": sc["multiplier"],
+            "fault_type": sc["fault_type"],
+            **metrics,
+        }
+        rows.append(record)
 
     csv_path = os.path.join("results", "simulation_summary.csv")
+    fieldnames = list(rows[0].keys())
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(summary.keys()))
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        writer.writerow(summary)
+        writer.writerows(rows)
 
-    print("Synthetic AIOps Simulation Complete")
-    print("-" * 42)
-    for k, v in summary.items():
-        print(f"{k}: {v}")
+    print("Synthetic AIOps Multi-Scenario Simulation Complete")
+    print("-" * 72)
+    for r in rows:
+        print(
+            f"{r['scenario']:30s} | ratio={r['alert_compression_ratio']:4.1f}x | "
+            f"MTTR={r['static_avg_mttr_min']:4.1f}m->{r['aiops_avg_mttr_min']:3.1f}m | "
+            f"waste_saved={r['buffer_waste_reduction_pct']:4.1f}%"
+        )
     print(f"\nSaved summary to {csv_path}")
 
 
